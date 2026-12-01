@@ -211,19 +211,9 @@ func (c *Client) imageSourceSbom(ctx context.Context, imageID int, log io.Writer
 
 // versionAtCommit returns the SBOM's newest version at the commit, or 0 if it has none there.
 func (c *Client) versionAtCommit(ctx context.Context, sbomID int, commitSha string) (int, error) {
-	raw, err := c.FindSbomIDsByIdentifier(ctx, commitSha)
-	if isNotFound(err) {
-		return 0, nil
-	}
+	rows, err := c.FindSbomVersionsAtCommit(ctx, commitSha)
 	if err != nil {
-		return 0, fmt.Errorf("finding versions at commit %s: %w", commitSha, err)
-	}
-	var rows []struct {
-		SbomID    int `json:"sbom_id"`
-		VersionID int `json:"version_id"`
-	}
-	if err := json.Unmarshal(raw, &rows); err != nil {
-		return 0, fmt.Errorf("decoding versions at commit %s: %w", commitSha, err)
+		return 0, err
 	}
 	// The rows cover every SBOM built from the commit. Version IDs grow with each upload, so the
 	// highest is the newest upload of this commit.

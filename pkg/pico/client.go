@@ -390,6 +390,33 @@ func (c *Client) FindSbomIDsByIdentifier(ctx context.Context, commitSha string) 
 	return c.requestJSON(ctx, "POST", "/pico/v2/sboms/id/by-identifier", nil, body)
 }
 
+// SbomVersionAtCommit is one version returned by FindSbomVersionsAtCommit. SbomType is the type of
+// this version, which can differ between versions of one SBOM.
+type SbomVersionAtCommit struct {
+	SbomID    int    `json:"sbom_id"`
+	VersionID int    `json:"version_id"`
+	Name      string `json:"name"`
+	SbomType  string `json:"sbom_type"`
+	IsHidden  bool   `json:"is_hidden"`
+}
+
+// FindSbomVersionsAtCommit returns every version uploaded with the commit SHA, hidden SBOMs included,
+// newest upload first. The lookup is exact. A 404, meaning no version matched, returns no rows and no error.
+func (c *Client) FindSbomVersionsAtCommit(ctx context.Context, commitSha string) ([]SbomVersionAtCommit, error) {
+	raw, err := c.FindSbomIDsByIdentifier(ctx, commitSha)
+	if isNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("finding versions at commit %s: %w", commitSha, err)
+	}
+	var rows []SbomVersionAtCommit
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, fmt.Errorf("decoding versions at commit %s: %w", commitSha, err)
+	}
+	return rows, nil
+}
+
 // FindSbomIDsByRepoOptions holds the query parameters for FindSbomIDsByRepo, matched against the SBOM's
 // upload metadata. Forge, Org, and Repo are required; empty optional fields are omitted.
 type FindSbomIDsByRepoOptions struct {
