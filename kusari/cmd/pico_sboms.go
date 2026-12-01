@@ -350,10 +350,7 @@ func picoSbomIDsByIdentifier() *cobra.Command {
 		Long: `Find the SBOM ID and version ID of every SBOM version matching the given identifier.
 
 Currently only --commit-sha is supported. This is an exact lookup, so it also returns versions of hidden SBOMs.
-Rows are newest upload first. Each row also has the SBOM's name, the version's sbom_type (source, build,
-image or unknown; it can differ between versions of one SBOM), the SBOM's is_hidden flag, the version's
-sbom_time (from the SBOM document) and first_ingested (when it was uploaded).
-Returns a 404 error if no version matches.`,
+Rows are newest upload first.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := newPicoClient()
@@ -617,36 +614,17 @@ func picoSbomTagDeployment() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "tag-deployment (<sbom-id> <version-id> | --commit-sha <sha> [--name <name>]) <value>",
 		Short: "Tag a deployed image SBOM version, and its source SBOM version, with environment=<value> (or --label=<value>)",
-		Long: `The deploy step for a CI pipeline. After a version of an image SBOM is deployed, this moves the
-<label>=<value> tag to it (as move-tag does), then finds the source SBOM version deployed with it
-(as find-source-version does) and moves the tag to that too. The label is "environment" unless
---label is given, for another place a version is deployed to (ex: 'region'). The label and value
-are any non-empty strings and are stored lowercase.
+		Long: `The deploy step for a CI pipeline. Moves the <label>=<value> tag (label "environment" by default)
+to a deployed image SBOM version, then to the source SBOM version deployed with it.
 
-Name the image SBOM version by its SBOM ID and version ID, or by --commit-sha: the full commit SHA
-recorded when the SBOM was uploaded. With --commit-sha, the image SBOM version is picked from the
-versions at that commit (as id-by-identifier lists them):
-  - Only versions of type image whose SBOM is not hidden count.
-  - If an image SBOM has several versions at the commit, the newest is tagged.
-  - If several image SBOMs are at the commit, pass --name. It is matched case-insensitively against
-    each SBOM's full name, and only if none matches, against the end of the name after a '/'
-    ('api' and 'acme/api' match 'ghcr.io/acme/api'; 'api' does not match 'api-gateway').
-    It must match exactly one SBOM, even when only one image SBOM is at the commit.
-If no version can be picked, nothing is tagged and the error lists the SBOMs at the commit.
+Name the image version by its IDs, or with --commit-sha, which tags the newest image SBOM version
+uploaded with that commit. Hidden SBOMs and other SBOM types are skipped. If the commit built several
+images, pick one with --name.
 
-Prints one JSON object on stdout describing both SBOMs, and progress on stderr. With --commit-sha,
-"image" also has the SBOM's "name". Exits 0 when the image version is tagged, whether or not a
-source version was found to tag. If the source SBOM is found but has no version to tag, it prints a
-"warning:" line on stderr. If the image SBOM is in no component, or its component has no source
-SBOM, "source" is null and the reason is on stderr.
-
-Exits non-zero on a bad argument or any API error, after printing the JSON for the steps that
-finished. If tagging the image version fails, the source SBOM is not touched.`,
+Prints JSON on stdout and progress on stderr. Exits non-zero if the image version can't be tagged;
+a source SBOM with no version to tag is only a warning.`,
 		Example: `  # After deploying version 99 of image SBOM 42 to prod:
   kusari platform sboms tag-deployment 42 99 prod --commit-time 2026-10-01T12:00:00Z
-
-  # The same deploy, recorded by region instead:
-  kusari platform sboms tag-deployment 42 99 eu-west --label region --commit-time 2026-10-01T12:00:00Z
 
   # After deploying the image built from a commit to prod:
   kusari platform sboms tag-deployment --commit-sha "$COMMIT_SHA" prod
