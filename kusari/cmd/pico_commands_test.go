@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/kusaridev/kusari-cli/v2/pkg/auth"
+	"github.com/kusaridev/kusari-cli/v2/pkg/pico"
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -259,6 +260,24 @@ func TestPicoCommands_InvalidFlagsSendNoRequest(t *testing.T) {
 			cmd:     sboms,
 			args:    []string{"find-source-version", "22", "902", "--commit-time", "now"},
 			wantErr: "must be the commit's committer date",
+		},
+		{
+			name:    "sboms tag-deployment commit-sha with IDs",
+			cmd:     sboms,
+			args:    []string{"tag-deployment", "--commit-sha", "aaa", "42", "99", "prod"},
+			wantErr: "with --commit-sha, pass only <value>",
+		},
+		{
+			name:    "sboms tag-deployment value alone without commit-sha",
+			cmd:     sboms,
+			args:    []string{"tag-deployment", "prod"},
+			wantErr: "pass <sbom-id> <version-id> <value>, or --commit-sha <sha> <value>",
+		},
+		{
+			name:    "sboms tag-deployment name without commit-sha",
+			cmd:     sboms,
+			args:    []string{"tag-deployment", "42", "99", "prod", "--name", "api"},
+			wantErr: "--name needs --commit-sha",
 		},
 	}
 
@@ -545,4 +564,130 @@ func TestPicoCommands_TagDeploymentImageFailureLeavesSourceAlone(t *testing.T) {
 	assert.Equal(t, "region", got[0].Query.Get("sbom_tag_label"))
 	assert.Equal(t, http.MethodPost, got[1].Method)
 	assert.JSONEq(t, `{"tag_label":"region","tag_value":"eu-west"}`, got[1].Body)
+}
+
+// atCommitResponder answers the commit lookup with rows and passes every other request to next.
+func atCommitResponder(rows string, next picoResponder) picoResponder {
+	return func(r *http.Request) (int, string) {
+		if r.Method == http.MethodPost && r.URL.Path == "/pico/v2/sboms/id/by-identifier" {
+			return http.StatusOK, rows
+		}
+		return next(r)
+	}
+}
+
+// Wrong code this catches: tagging something other than the picked version, or leaving the name out
+// of the JSON or the chosen version out of stderr.
+func TestPicoCommands_TagDeploymentByCommitSha(t *testing.T) {
+	requests := fakePico(t, atCommitResponder(
+		`[{"sbom_id":42,"version_id":99,"name":"app-image","sbom_type":"image","is_hidden":false}]`,
+		tagDeploymentResponder(t, http.StatusCreated)))
+
+	out, log, err := runSbomsJSON(t, "tag-deployment", "--commit-sha", "aaa", "prod")
+	require.NoError(t, err)
+
+	assert.JSONEq(t, `{"label": "environment", "value": "prod",
+		"image": {"sbom_id": 42, "name": "app-image", "version_id": 99, "result": "created", "ended_version_ids": [98]},
+		"source": {"sbom_id": 14, "name": "app-source", "result": "not_tagged", "ended_version_ids": [],
+			"message": "no version at commit aaa; no version at or before 2026-10-01T12:20:00Z, so there is no version to tag"}}`, out)
+	assert.Contains(t, log, "Commit aaa: tagging image SBOM 42 (app-image) version 99\n")
+	got := requests()
+	require.NotEmpty(t, got)
+	assert.JSONEq(t, `{"commit_sha":"aaa"}`, got[0].Body)
+}
+
+// Wrong code this catches: tagging one of several image SBOMs when --name is missing, or printing
+// no JSON when the pick fails.
+func TestPicoCommands_TagDeploymentByCommitShaPickFailureTagsNothing(t *testing.T) {
+	requests := fakePico(t, atCommitResponder(
+		`[{"sbom_id":42,"version_id":99,"name":"ghcr.io/acme/api","sbom_type":"image","is_hidden":false},
+		  {"sbom_id":43,"version_id":100,"name":"ghcr.io/acme/web","sbom_type":"image","is_hidden":false}]`,
+		tagDeploymentResponder(t, http.StatusCreated)))
+
+	out, _, err := runSbomsJSON(t, "tag-deployment", "--commit-sha", "aaa", "prod")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "pass --name")
+
+	assert.JSONEq(t, `{"label": "environment", "value": "prod"}`, out)
+	assert.Len(t, requests(), 1, "only the commit lookup")
+}
+
+func TestPickImageAtCommit(t *testing.T) {
+	image := func(sbomID, versionID int, name string) pico.SbomVersionAtCommit {
+		return pico.SbomVersionAtCommit{SbomID: sbomID, VersionID: versionID, Name: name, SbomType: "image"}
+	}
+	tests := []struct {
+		name        string
+		rows        []pico.SbomVersionAtCommit
+		flagName    string
+		wantVersion int
+		wantErr     []string
+	}{
+		{
+			// Wrong code: taking the highest or last row, counting one SBOM's two versions as two
+			// SBOMs, or counting source or hidden SBOMs.
+			name: "newest version of the one visible image SBOM",
+			rows: []pico.SbomVersionAtCommit{
+				{SbomID: 14, VersionID: 500, Name: "app-source", SbomType: "source"},
+				image(42, 99, "app-image"),
+				image(42, 98, "app-image"),
+				{SbomID: 50, VersionID: 700, Name: "old-image", SbomType: "image", IsHidden: true},
+			},
+			wantVersion: 99,
+		},
+		{
+			name:     "full-name match wins over a match on the end of the name",
+			rows:     []pico.SbomVersionAtCommit{image(1, 10, "ghcr.io/acme/api"), image(2, 20, "api")},
+			flagName: "API",
+			// Wrong code: trying the end-of-name match first, or together with the full name.
+			wantVersion: 20,
+		},
+		{
+			name: "end of the name matches only at a slash",
+			rows: []pico.SbomVersionAtCommit{
+				image(1, 10, "api-gateway"), image(2, 20, "ghcr.io/acme/my-api"), image(3, 30, "ghcr.io/Acme/API"),
+			},
+			flagName: "api",
+			// Wrong code: a plain suffix or substring match, which also picks my-api.
+			wantVersion: 30,
+		},
+		{
+			name:     "end-of-name match on several SBOMs lists every image SBOM",
+			rows:     []pico.SbomVersionAtCommit{image(1, 10, "ghcr.io/acme/api"), image(2, 20, "ghcr.io/other/api"), image(3, 30, "web")},
+			flagName: "api",
+			wantErr:  []string{"matches 2 image SBOMs", "ghcr.io/acme/api (SBOM 1)", "ghcr.io/other/api (SBOM 2)", "web (SBOM 3)"},
+		},
+		{
+			name:     "name is never ignored, even with one image SBOM",
+			rows:     []pico.SbomVersionAtCommit{image(1, 10, "api-gateway")},
+			flagName: "api",
+			wantErr:  []string{`--name "api" matches no image SBOM`, "api-gateway (SBOM 1)"},
+		},
+		{
+			name: "no visible image SBOM lists what is at the commit",
+			rows: []pico.SbomVersionAtCommit{
+				{SbomID: 1, VersionID: 10, Name: "app", SbomType: "unknown"},
+				{SbomID: 2, VersionID: 20, Name: "old", SbomType: "image", IsHidden: true},
+			},
+			wantErr: []string{"no visible image SBOM", "app (SBOM 1): unknown, visible", "old (SBOM 2): image, hidden"},
+		},
+		{
+			name:    "nothing at the commit",
+			wantErr: []string{"no SBOM was uploaded with commit SHA aaa", "full SHA"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := pickImageAtCommit(tt.rows, "aaa", tt.flagName)
+			if tt.wantErr != nil {
+				require.Error(t, err)
+				for _, want := range tt.wantErr {
+					assert.Contains(t, err.Error(), want)
+				}
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantVersion, got.VersionID)
+		})
+	}
 }

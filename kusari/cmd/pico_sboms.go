@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/kusaridev/kusari-cli/v2/pkg/pico"
@@ -349,7 +350,7 @@ func picoSbomIDsByIdentifier() *cobra.Command {
 		Long: `Find the SBOM ID and version ID of every SBOM version matching the given identifier.
 
 Currently only --commit-sha is supported. This is an exact lookup, so it also returns versions of hidden SBOMs.
-Returns a 404 error if no version matches.`,
+Rows are newest upload first.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			client, err := newPicoClient()
@@ -573,7 +574,9 @@ type tagDeploymentOutput struct {
 }
 
 type taggedImage struct {
-	SbomID          int    `json:"sbom_id"`
+	SbomID int `json:"sbom_id"`
+	// Name is set only with --commit-sha.
+	Name            string `json:"name,omitempty"`
 	VersionID       int    `json:"version_id"`
 	Result          string `json:"result"`
 	EndedVersionIDs []int  `json:"ended_version_ids"`
@@ -606,40 +609,63 @@ func moveResult(res *pico.MoveTagResult) (string, []int) {
 }
 
 func picoSbomTagDeployment() *cobra.Command {
-	var label, commitTime string
+	var label, commitTime, commitSha, name string
 
 	cmd := &cobra.Command{
-		Use:   "tag-deployment <sbom-id> <version-id> <value>",
+		Use:   "tag-deployment (<sbom-id> <version-id> | --commit-sha <sha> [--name <name>]) <value>",
 		Short: "Tag a deployed image SBOM version, and its source SBOM version, with environment=<value> (or --label=<value>)",
-		Long: `The deploy step for a CI pipeline. After a version of an image SBOM is deployed, this moves the
-<label>=<value> tag to it (as move-tag does), then finds the source SBOM version deployed with it
-(as find-source-version does) and moves the tag to that too. The label is "environment" unless
---label is given, for another place a version is deployed to (ex: 'region'). The label and value
-are any non-empty strings and are stored lowercase.
+		Long: `The deploy step for a CI pipeline. Moves the <label>=<value> tag (label "environment" by default)
+to a deployed image SBOM version, then to the source SBOM version deployed with it.
 
-Prints one JSON object on stdout describing both SBOMs, and progress on stderr. Exits 0 when the
-image version is tagged, whether or not a source version was found to tag. If the source SBOM is
-found but has no version to tag, it prints a "warning:" line on stderr. If the image SBOM is in no
-component, or its component has no source SBOM, "source" is null and the reason is on stderr.
+Name the image version by its IDs, or with --commit-sha, which tags the newest image SBOM version
+uploaded with that commit. Hidden SBOMs and other SBOM types are skipped. If the commit built several
+images, pick one with --name.
 
-Exits non-zero on a bad argument or any API error, after printing the JSON for the steps that
-finished. If tagging the image version fails, the source SBOM is not touched.`,
+Prints JSON on stdout and progress on stderr. Exits non-zero if the image version can't be tagged;
+a source SBOM with no version to tag is only a warning.`,
 		Example: `  # After deploying version 99 of image SBOM 42 to prod:
   kusari platform sboms tag-deployment 42 99 prod --commit-time 2026-10-01T12:00:00Z
 
-  # The same deploy, recorded by region instead:
-  kusari platform sboms tag-deployment 42 99 eu-west --label region --commit-time 2026-10-01T12:00:00Z`,
-		Args: cobra.ExactArgs(3),
+  # After deploying the image built from a commit to prod:
+  kusari platform sboms tag-deployment --commit-sha "$COMMIT_SHA" prod
+
+  # The commit built several images; tag the one named ghcr.io/acme/api:
+  kusari platform sboms tag-deployment --commit-sha "$COMMIT_SHA" --name acme/api prod`,
+		Args: func(cmd *cobra.Command, args []string) error {
+			if cmd.Flags().Changed("commit-sha") {
+				if len(args) != 1 {
+					return fmt.Errorf("with --commit-sha, pass only <value> (got %d arguments)", len(args))
+				}
+				return nil
+			}
+			if cmd.Flags().Changed("name") {
+				return fmt.Errorf("--name needs --commit-sha")
+			}
+			if len(args) != 3 {
+				return fmt.Errorf("pass <sbom-id> <version-id> <value>, or --commit-sha <sha> <value> (got %d arguments)", len(args))
+			}
+			return nil
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			sbomID, err := parseIDArg(args[0], "SBOM")
-			if err != nil {
-				return err
+			byCommit := cmd.Flags().Changed("commit-sha")
+			var sbomID, versionID int
+			if byCommit {
+				if commitSha == "" {
+					return fmt.Errorf("--commit-sha must not be empty")
+				}
+				if cmd.Flags().Changed("name") && name == "" {
+					return fmt.Errorf("--name must not be empty")
+				}
+			} else {
+				var err error
+				if sbomID, err = parseIDArg(args[0], "SBOM"); err != nil {
+					return err
+				}
+				if versionID, err = parseIDArg(args[1], "version"); err != nil {
+					return err
+				}
 			}
-			versionID, err := parseIDArg(args[1], "version")
-			if err != nil {
-				return err
-			}
-			value := args[2]
+			value := args[len(args)-1]
 			if label == "" || value == "" {
 				return fmt.Errorf("label and value must not be empty")
 			}
@@ -660,6 +686,20 @@ finished. If tagging the image version fails, the source SBOM is not touched.`,
 			// A pointer, so the steps filled in below are printed on every return.
 			defer printValueJSON(&out)
 
+			var imageName string
+			if byCommit {
+				rows, err := client.FindSbomVersionsAtCommit(ctx, commitSha)
+				if err != nil {
+					return err
+				}
+				image, err := pickImageAtCommit(rows, commitSha, name)
+				if err != nil {
+					return err
+				}
+				sbomID, versionID, imageName = image.SbomID, image.VersionID, image.Name
+				_, _ = fmt.Fprintf(log, "Commit %s: tagging image SBOM %d (%s) version %d\n", commitSha, sbomID, imageName, versionID)
+			}
+
 			imageRes, err := client.MoveSbomVersionTag(ctx, sbomID, versionID, label, value)
 			if imageRes != nil {
 				printMoveTagResult(log, imageRes, sbomID, err != nil)
@@ -667,7 +707,7 @@ finished. If tagging the image version fails, the source SBOM is not touched.`,
 			if err != nil {
 				return fmt.Errorf("failed to move tag %s=%s on SBOM #%d: %w", label, value, sbomID, err)
 			}
-			out.Image = &taggedImage{SbomID: sbomID, VersionID: versionID}
+			out.Image = &taggedImage{SbomID: sbomID, Name: imageName, VersionID: versionID}
 			out.Image.Result, out.Image.EndedVersionIDs = moveResult(imageRes)
 
 			src, err := client.FindSourceSbomVersion(ctx, pico.FindSourceSbomVersionOptions{
@@ -707,6 +747,77 @@ finished. If tagging the image version fails, the source SBOM is not touched.`,
 
 	cmd.Flags().StringVar(&label, "label", "environment", "Tag label to move (ex: 'region')")
 	cmd.Flags().StringVar(&commitTime, "commit-time", "", "Committer date of the deployed commit, RFC3339. Used to find the source SBOM version when none is at the image version's commit (default: the image version's upload time, ex: '2026-10-01T12:00:00Z')")
+	cmd.Flags().StringVar(&commitSha, "commit-sha", "", "Full commit SHA recorded when the image SBOM was uploaded; tags the image SBOM version at that commit instead of taking <sbom-id> <version-id>")
+	cmd.Flags().StringVar(&name, "name", "", "With --commit-sha, the image SBOM to tag when several are at the commit: its full name, or the end of it after a '/', case-insensitive (ex: 'acme/api')")
 
 	return cmd
+}
+
+// pickImageAtCommit picks the image SBOM version tag-deployment --commit-sha tags from rows, the
+// versions at the commit, newest first. Only image versions of visible SBOMs count, and each SBOM
+// counts once, by its newest such version. name, if set, must pick exactly one of those SBOMs.
+func pickImageAtCommit(rows []pico.SbomVersionAtCommit, commitSha, name string) (pico.SbomVersionAtCommit, error) {
+	if len(rows) == 0 {
+		return pico.SbomVersionAtCommit{}, fmt.Errorf("no SBOM was uploaded with commit SHA %s; pass the full SHA recorded at upload (the lookup is exact, so a short SHA never matches)", commitSha)
+	}
+
+	var images []pico.SbomVersionAtCommit
+	seen := map[int]bool{}
+	for _, r := range rows {
+		if r.SbomType == "image" && !r.IsHidden && !seen[r.SbomID] {
+			seen[r.SbomID] = true
+			images = append(images, r)
+		}
+	}
+	if len(images) == 0 {
+		var list strings.Builder
+		seen = map[int]bool{}
+		for _, r := range rows {
+			if seen[r.SbomID] {
+				continue
+			}
+			seen[r.SbomID] = true
+			visibility := "visible"
+			if r.IsHidden {
+				visibility = "hidden"
+			}
+			fmt.Fprintf(&list, "\n  %s (SBOM %d): %s, %s", r.Name, r.SbomID, r.SbomType, visibility)
+		}
+		return pico.SbomVersionAtCommit{}, fmt.Errorf("no visible image SBOM at commit %s, so nothing was tagged. SBOMs at the commit (newest version's type):%s", commitSha, list.String())
+	}
+
+	matches := images
+	if name != "" {
+		matches = filterImages(images, func(n string) bool { return strings.EqualFold(n, name) })
+		if len(matches) == 0 {
+			suffix := "/" + strings.ToLower(name)
+			matches = filterImages(images, func(n string) bool { return strings.HasSuffix(strings.ToLower(n), suffix) })
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], nil
+	}
+
+	var list strings.Builder
+	for _, r := range images {
+		fmt.Fprintf(&list, "\n  %s (SBOM %d)", r.Name, r.SbomID)
+	}
+	switch {
+	case name == "":
+		return pico.SbomVersionAtCommit{}, fmt.Errorf("%d image SBOMs at commit %s, so nothing was tagged; pass --name to pick one:%s", len(matches), commitSha, list.String())
+	case len(matches) == 0:
+		return pico.SbomVersionAtCommit{}, fmt.Errorf("--name %q matches no image SBOM at commit %s, so nothing was tagged. Image SBOMs at the commit:%s", name, commitSha, list.String())
+	default:
+		return pico.SbomVersionAtCommit{}, fmt.Errorf("--name %q matches %d image SBOMs at commit %s, so nothing was tagged; pass more of the name to pick one:%s", name, len(matches), commitSha, list.String())
+	}
+}
+
+func filterImages(images []pico.SbomVersionAtCommit, keep func(name string) bool) []pico.SbomVersionAtCommit {
+	var out []pico.SbomVersionAtCommit
+	for _, r := range images {
+		if keep(r.Name) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
