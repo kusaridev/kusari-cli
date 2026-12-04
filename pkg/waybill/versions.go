@@ -6,7 +6,7 @@
 package waybill
 
 const (
-	Version = "0.17.0"
+	Version = "0.20.0"
 	Repo    = "kusari-oss/waybill"
 )
 
@@ -17,19 +17,19 @@ const (
 // absent: upstream does not currently publish those targets.
 var assets = map[string]asset{
 	"darwin/arm64": {
-		"waybill-v0.17.0-aarch64-apple-darwin.tar.gz",
-		"394bd821c3b3d4a466b47703100b278e7750da468d897384042d5fc831c5b2dc",
+		"waybill-v0.20.0-aarch64-apple-darwin.tar.gz",
+		"f017ce9e459b0db334c244a0e9d831f0ef05177d11940c51b7989954d86a5cd4",
 	},
 	"linux/amd64": {
-		"waybill-v0.17.0-x86_64-unknown-linux-gnu.tar.gz",
-		"422fccea15e83ed29a060e9bbb2df9cea068a6eecae4a99b83c7f00e3ec77dd5",
+		"waybill-v0.20.0-x86_64-unknown-linux-gnu.tar.gz",
+		"4852f1ad2b2922037766f1c4c4a9307dd4603772afcceed33f79f45312e48a68",
 	},
 	"linux/arm64": {
-		"waybill-v0.17.0-aarch64-unknown-linux-gnu.tar.gz",
-		"b282dc4f644fcb3792c31978e833eed27dbc8e54bdd59a8d86101ccf94d6aaa7",
+		"waybill-v0.20.0-aarch64-unknown-linux-gnu.tar.gz",
+		"0d5ea88ab5adc93a54f741b1a2b46e70e031c6d3fdb30935e0e07923260e4be6",
 	},
 	"windows/amd64": {
-		"waybill-v0.17.0-x86_64-pc-windows-msvc.zip",
-		"2c231c317f0d614025addf35c6e5298c29a8daeee9704dccce2648ec7103d7ce",
+		"waybill-v0.20.0-x86_64-pc-windows-msvc.zip",
+		"c49fb9f442852a65697c7eaf8f19d055aad75bf070d40c63eaf66189ef92dc62",
 	},
 }
