@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/kusaridev/kusari-cli/v2/pkg/auth"
@@ -381,23 +380,19 @@ func (c *Client) DeleteSbomVersionTag(ctx context.Context, sbomID, versionID, ta
 }
 
 // SbomIdentifiers are the identifiers FindSbomIDsByIdentifier looks versions up by. Empty fields are
-// left out of the request; set at least one. With both set, a version must match both.
+// left out of the request. Set exactly one: the API rejects both or neither.
 type SbomIdentifiers struct {
 	CommitSha string `json:"commit_sha,omitempty"`
 	// ImageDigest is the image's registry digest, "sha256:" and 64 hex digits; the API rejects any other form.
 	ImageDigest string `json:"image_digest,omitempty"`
 }
 
-// String names the identifiers for messages, e.g. "commit abc" or "commit abc and image digest sha256:...".
+// String names the identifier for messages: "commit abc" or "image digest sha256:...".
 func (ids SbomIdentifiers) String() string {
-	var parts []string
-	if ids.CommitSha != "" {
-		parts = append(parts, "commit "+ids.CommitSha)
-	}
 	if ids.ImageDigest != "" {
-		parts = append(parts, "image digest "+ids.ImageDigest)
+		return "image digest " + ids.ImageDigest
 	}
-	return strings.Join(parts, " and ")
+	return "commit " + ids.CommitSha
 }
 
 // FindSbomIDsByIdentifier returns the SBOM and version IDs for every version matching the given identifiers.

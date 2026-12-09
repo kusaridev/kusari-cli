@@ -268,6 +268,19 @@ func TestPicoCommands_InvalidFlagsSendNoRequest(t *testing.T) {
 			wantErr: "with --commit-sha or --image-digest, pass only <value>",
 		},
 		{
+			// The API answers both identifiers with a 400.
+			name:    "sboms id-by-identifier commit-sha and image-digest together",
+			cmd:     sboms,
+			args:    []string{"id-by-identifier", "--commit-sha", "aaa", "--image-digest", testDigest},
+			wantErr: "if any flags in the group [commit-sha image-digest] are set none of the others can be",
+		},
+		{
+			name:    "sboms tag-deployment commit-sha and image-digest together",
+			cmd:     sboms,
+			args:    []string{"tag-deployment", "--commit-sha", "aaa", "--image-digest", testDigest, "prod"},
+			wantErr: "if any flags in the group [commit-sha image-digest] are set none of the others can be",
+		},
+		{
 			name:    "sboms tag-deployment image-digest not a digest",
 			cmd:     sboms,
 			args:    []string{"tag-deployment", "--image-digest", "ghcr.io/acme/api:latest", "prod"},
@@ -341,14 +354,13 @@ func TestPicoCommands_FlagsToBody(t *testing.T) {
 			wantBody:   `{"commit_sha":"abc123"}`,
 		},
 		{
-			// Wrong code: sending the ref or the uppercase hex, which the API rejects, or dropping
-			// the commit when both are given.
-			name:       "sboms id-by-identifier image ref with uppercase digest and commit",
+			// Wrong code: sending the ref or the uppercase hex, which the API rejects.
+			name:       "sboms id-by-identifier image ref with uppercase digest",
 			cmd:        sboms,
-			args:       []string{"id-by-identifier", "--commit-sha", "abc123", "--image-digest", "localhost:5000/acme/api:1.0@sha256:" + strings.ToUpper(strings.TrimPrefix(testDigest, "sha256:"))},
+			args:       []string{"id-by-identifier", "--image-digest", "localhost:5000/acme/api:1.0@sha256:" + strings.ToUpper(strings.TrimPrefix(testDigest, "sha256:"))},
 			wantMethod: http.MethodPost,
 			wantPath:   "/pico/v2/sboms/id/by-identifier",
-			wantBody:   `{"commit_sha":"abc123","image_digest":"` + testDigest + `"}`,
+			wantBody:   `{"image_digest":"` + testDigest + `"}`,
 		},
 		{
 			name:       "sboms tag",
@@ -742,11 +754,6 @@ func TestPickImage(t *testing.T) {
 			name:    "nothing with the digest",
 			ids:     pico.SbomIdentifiers{ImageDigest: testDigest},
 			wantErr: []string{"no SBOM version has image digest " + testDigest, "waybill v0.20.0", "not the image ID or a platform-specific digest"},
-		},
-		{
-			name:    "nothing with both the commit and the digest",
-			ids:     pico.SbomIdentifiers{CommitSha: "aaa", ImageDigest: testDigest},
-			wantErr: []string{"commit SHA aaa and has image digest " + testDigest, "waybill v0.20.0"},
 		},
 	}
 	for _, tt := range tests {
