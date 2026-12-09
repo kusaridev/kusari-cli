@@ -354,10 +354,11 @@ func TestPicoCommands_FlagsToBody(t *testing.T) {
 			wantBody:   `{"commit_sha":"abc123"}`,
 		},
 		{
-			// Wrong code: sending the ref or the uppercase hex, which the API rejects.
+			// Wrong code: sending the ref, which the API rejects, or rejecting an uppercase digest,
+			// which the API accepts.
 			name:       "sboms id-by-identifier image ref with uppercase digest",
 			cmd:        sboms,
-			args:       []string{"id-by-identifier", "--image-digest", "localhost:5000/acme/api:1.0@sha256:" + strings.ToUpper(strings.TrimPrefix(testDigest, "sha256:"))},
+			args:       []string{"id-by-identifier", "--image-digest", "localhost:5000/acme/api:1.0@" + strings.ToUpper(testDigest)},
 			wantMethod: http.MethodPost,
 			wantPath:   "/pico/v2/sboms/id/by-identifier",
 			wantBody:   `{"image_digest":"` + testDigest + `"}`,

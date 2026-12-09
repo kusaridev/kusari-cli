@@ -395,20 +395,22 @@ hidden SBOMs. Rows are newest upload first.`,
 
 const imageDigestFlagHelp = "Registry digest of the image's manifest or multi-arch index, as the push reported it: sha256:<64 hex digits> or <image ref>@sha256:<64 hex digits>"
 
-// imageDigestPattern is the only digest form the Pico API accepts, apart from the case of the hex.
-var imageDigestPattern = regexp.MustCompile(`^sha256:[0-9a-fA-F]{64}$`)
+// imageDigestPattern is the digest form the Pico API accepts once it has lowercased the value.
+var imageDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
-// parseImageDigest returns the sha256:<hex> part of a bare digest or an <image ref>@<digest>, with the
-// hex lowercased. The repository in a ref is dropped: the API matches on the digest alone.
+// parseImageDigest returns the sha256:<hex> part of a bare digest or an <image ref>@<digest>,
+// lowercased and checked as the API checks it. The repository in a ref is dropped: the API matches
+// on the digest alone.
 func parseImageDigest(value string) (string, error) {
 	digest := value
 	if ref, d, ok := strings.Cut(value, "@"); ok && ref != "" {
 		digest = d
 	}
+	digest = strings.ToLower(digest)
 	if !imageDigestPattern.MatchString(digest) {
 		return "", fmt.Errorf("invalid --image-digest %q: pass sha256:<64 hex digits> or <image ref>@sha256:<64 hex digits>", value)
 	}
-	return strings.ToLower(digest), nil
+	return digest, nil
 }
 
 // identifierFlags builds the lookup identifier from whichever of --commit-sha and --image-digest was
