@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/kusaridev/kusari-cli/v2/pkg/auth"
@@ -379,20 +380,36 @@ func (c *Client) DeleteSbomVersionTag(ctx context.Context, sbomID, versionID, ta
 	return err
 }
 
-// FindSbomIDsByIdentifier returns the SBOM and version IDs for every version matching the given identifiers.
-// Currently only commit_sha is supported by the API. The endpoint is a POST because the identifiers are sent in the body.
-// It is an exact-identifier lookup, so it matches versions of hidden SBOMs as well as visible ones.
-func (c *Client) FindSbomIDsByIdentifier(ctx context.Context, commitSha string) (json.RawMessage, error) {
-	body := map[string]any{
-		"commit_sha": commitSha,
-	}
-
-	return c.requestJSON(ctx, "POST", "/pico/v2/sboms/id/by-identifier", nil, body)
+// SbomIdentifiers are the identifiers FindSbomIDsByIdentifier looks versions up by. Empty fields are
+// left out of the request; set at least one. With both set, a version must match both.
+type SbomIdentifiers struct {
+	CommitSha string `json:"commit_sha,omitempty"`
+	// ImageDigest is the image's registry digest, "sha256:" and 64 hex digits; the API rejects any other form.
+	ImageDigest string `json:"image_digest,omitempty"`
 }
 
-// SbomVersionAtCommit is one version returned by FindSbomVersionsAtCommit. SbomType is the type of
+// String names the identifiers for messages, e.g. "commit abc" or "commit abc and image digest sha256:...".
+func (ids SbomIdentifiers) String() string {
+	var parts []string
+	if ids.CommitSha != "" {
+		parts = append(parts, "commit "+ids.CommitSha)
+	}
+	if ids.ImageDigest != "" {
+		parts = append(parts, "image digest "+ids.ImageDigest)
+	}
+	return strings.Join(parts, " and ")
+}
+
+// FindSbomIDsByIdentifier returns the SBOM and version IDs for every version matching the given identifiers.
+// The endpoint is a POST because the identifiers are sent in the body.
+// It is an exact-identifier lookup, so it matches versions of hidden SBOMs as well as visible ones.
+func (c *Client) FindSbomIDsByIdentifier(ctx context.Context, ids SbomIdentifiers) (json.RawMessage, error) {
+	return c.requestJSON(ctx, "POST", "/pico/v2/sboms/id/by-identifier", nil, ids)
+}
+
+// SbomVersionMatch is one version returned by FindSbomVersionsByIdentifier. SbomType is the type of
 // this version, which can differ between versions of one SBOM.
-type SbomVersionAtCommit struct {
+type SbomVersionMatch struct {
 	SbomID    int    `json:"sbom_id"`
 	VersionID int    `json:"version_id"`
 	Name      string `json:"name"`
@@ -400,19 +417,19 @@ type SbomVersionAtCommit struct {
 	IsHidden  bool   `json:"is_hidden"`
 }
 
-// FindSbomVersionsAtCommit returns every version uploaded with the commit SHA, hidden SBOMs included,
+// FindSbomVersionsByIdentifier returns every version matching the identifiers, hidden SBOMs included,
 // newest upload first. The lookup is exact. A 404, meaning no version matched, returns no rows and no error.
-func (c *Client) FindSbomVersionsAtCommit(ctx context.Context, commitSha string) ([]SbomVersionAtCommit, error) {
-	raw, err := c.FindSbomIDsByIdentifier(ctx, commitSha)
+func (c *Client) FindSbomVersionsByIdentifier(ctx context.Context, ids SbomIdentifiers) ([]SbomVersionMatch, error) {
+	raw, err := c.FindSbomIDsByIdentifier(ctx, ids)
 	if isNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("finding versions at commit %s: %w", commitSha, err)
+		return nil, fmt.Errorf("finding versions at %s: %w", ids, err)
 	}
-	var rows []SbomVersionAtCommit
+	var rows []SbomVersionMatch
 	if err := json.Unmarshal(raw, &rows); err != nil {
-		return nil, fmt.Errorf("decoding versions at commit %s: %w", commitSha, err)
+		return nil, fmt.Errorf("decoding versions at %s: %w", ids, err)
 	}
 	return rows, nil
 }

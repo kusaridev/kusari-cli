@@ -211,7 +211,7 @@ func (c *Client) imageSourceSbom(ctx context.Context, imageID int, log io.Writer
 
 // versionAtCommit returns the SBOM's newest version at the commit, or 0 if it has none there.
 func (c *Client) versionAtCommit(ctx context.Context, sbomID int, commitSha string) (int, error) {
-	rows, err := c.FindSbomVersionsAtCommit(ctx, commitSha)
+	rows, err := c.FindSbomVersionsByIdentifier(ctx, SbomIdentifiers{CommitSha: commitSha})
 	if err != nil {
 		return 0, err
 	}
