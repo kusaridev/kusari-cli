@@ -655,6 +655,17 @@ func TestPicoCommands_TagDeploymentByCommitShaPickFailureTagsNothing(t *testing.
 	assert.Len(t, requests(), 1, "only the commit lookup")
 }
 
+// Wrong code this catches: returning the bare API 404 for a digest, which doesn't say which digest
+// Pico records.
+func TestPicoCommands_IDByIdentifierDigestNotFoundExplains(t *testing.T) {
+	fakePico(t, func(*http.Request) (int, string) { return http.StatusNotFound, `{"error":"not found"}` })
+
+	err := runPicoCmd(t, sboms(), "id-by-identifier", "--image-digest", testDigest)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no SBOM version has image digest "+testDigest)
+	assert.Contains(t, err.Error(), "not the image ID or a platform-specific digest")
+}
+
 func TestPickImage(t *testing.T) {
 	image := func(sbomID, versionID int, name string) pico.SbomVersionMatch {
 		return pico.SbomVersionMatch{SbomID: sbomID, VersionID: versionID, Name: name, SbomType: "image"}
