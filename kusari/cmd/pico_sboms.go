@@ -829,11 +829,7 @@ func digestNoMatchError(digest string) error {
 // newest first. Only image versions of visible SBOMs count, and each SBOM counts once, by its newest
 // such version. name, if set, must pick exactly one of those SBOMs.
 func pickImage(rows []pico.SbomVersionMatch, ids pico.SbomIdentifiers, name string) (pico.SbomVersionMatch, error) {
-	// where names the lookup in full, and found refers back to it in the lists of candidates.
-	where, found := "at commit "+ids.CommitSha, "at the commit"
-	if ids.ImageDigest != "" {
-		where, found = "with image digest "+ids.ImageDigest, "with the digest"
-	}
+	where := "with " + ids.String()
 
 	if len(rows) == 0 {
 		if ids.ImageDigest == "" {
@@ -864,7 +860,7 @@ func pickImage(rows []pico.SbomVersionMatch, ids pico.SbomIdentifiers, name stri
 			}
 			fmt.Fprintf(&list, "\n  %s (SBOM %d): %s, %s", r.Name, r.SbomID, r.SbomType, visibility)
 		}
-		return pico.SbomVersionMatch{}, fmt.Errorf("no visible image SBOM %s, so nothing was tagged. SBOMs %s (newest version's type):%s", where, found, list.String())
+		return pico.SbomVersionMatch{}, fmt.Errorf("no visible image SBOM %s, so nothing was tagged. Matching SBOMs (newest version's type):%s", where, list.String())
 	}
 
 	matches := images
@@ -887,7 +883,7 @@ func pickImage(rows []pico.SbomVersionMatch, ids pico.SbomIdentifiers, name stri
 	case name == "":
 		return pico.SbomVersionMatch{}, fmt.Errorf("%d image SBOMs %s, so nothing was tagged; pass --name to pick one:%s", len(matches), where, list.String())
 	case len(matches) == 0:
-		return pico.SbomVersionMatch{}, fmt.Errorf("--name %q matches no image SBOM %s, so nothing was tagged. Image SBOMs %s:%s", name, where, found, list.String())
+		return pico.SbomVersionMatch{}, fmt.Errorf("--name %q matches no image SBOM %s, so nothing was tagged. Matching image SBOMs:%s", name, where, list.String())
 	default:
 		return pico.SbomVersionMatch{}, fmt.Errorf("--name %q matches %d image SBOMs %s, so nothing was tagged; pass more of the name to pick one:%s", name, len(matches), where, list.String())
 	}
