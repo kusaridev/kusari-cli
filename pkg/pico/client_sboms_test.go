@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -275,13 +276,15 @@ func TestClient_FindSbomIDsByIdentifier(t *testing.T) {
 	server, rec := recordingServer(t, http.StatusOK, response)
 	client := NewClient(server.URL)
 
-	_, err := client.FindSbomIDsByIdentifier(context.Background(), "abc123")
+	digest := "sha256:" + strings.Repeat("ab", 32)
+	_, err := client.FindSbomIDsByIdentifier(context.Background(), SbomIdentifiers{ImageDigest: digest})
 	require.NoError(t, err)
 
 	assert.Equal(t, http.MethodPost, rec.Method)
 	assert.Equal(t, "/pico/v2/sboms/id/by-identifier", rec.Path)
 	assert.Empty(t, rec.Query)
-	assert.JSONEq(t, `{"commit_sha":"abc123"}`, string(rec.Body))
+	// Wrong code: sending an empty commit_sha, which the API rejects.
+	assert.JSONEq(t, `{"image_digest":"`+digest+`"}`, string(rec.Body))
 }
 
 func TestClient_FindSbomIDsByRepo(t *testing.T) {

@@ -238,10 +238,10 @@ func TestPicoCommands_InvalidFlagsSendNoRequest(t *testing.T) {
 			wantErr: "invalid --end",
 		},
 		{
-			name:    "sboms id-by-identifier missing commit-sha",
+			name:    "sboms id-by-identifier with neither identifier",
 			cmd:     sboms,
 			args:    []string{"id-by-identifier"},
-			wantErr: `required flag(s) "commit-sha" not set`,
+			wantErr: "at least one of the flags in the group [commit-sha image-digest] is required",
 		},
 		{
 			name:    "sboms move-tag empty value",
@@ -265,19 +265,38 @@ func TestPicoCommands_InvalidFlagsSendNoRequest(t *testing.T) {
 			name:    "sboms tag-deployment commit-sha with IDs",
 			cmd:     sboms,
 			args:    []string{"tag-deployment", "--commit-sha", "aaa", "42", "99", "prod"},
-			wantErr: "with --commit-sha, pass only <value>",
+			wantErr: "with --commit-sha or --image-digest, pass only <value>",
+		},
+		{
+			// The API answers both identifiers with a 400.
+			name:    "sboms id-by-identifier commit-sha and image-digest together",
+			cmd:     sboms,
+			args:    []string{"id-by-identifier", "--commit-sha", "aaa", "--image-digest", testDigest},
+			wantErr: "if any flags in the group [commit-sha image-digest] are set none of the others can be",
+		},
+		{
+			name:    "sboms tag-deployment commit-sha and image-digest together",
+			cmd:     sboms,
+			args:    []string{"tag-deployment", "--commit-sha", "aaa", "--image-digest", testDigest, "prod"},
+			wantErr: "if any flags in the group [commit-sha image-digest] are set none of the others can be",
+		},
+		{
+			name:    "sboms tag-deployment image-digest not a digest",
+			cmd:     sboms,
+			args:    []string{"tag-deployment", "--image-digest", "ghcr.io/acme/api:latest", "prod"},
+			wantErr: "pass sha256:<64 hex digits> or <image ref>@sha256:<64 hex digits>",
 		},
 		{
 			name:    "sboms tag-deployment value alone without commit-sha",
 			cmd:     sboms,
 			args:    []string{"tag-deployment", "prod"},
-			wantErr: "pass <sbom-id> <version-id> <value>, or --commit-sha <sha> <value>",
+			wantErr: "pass <sbom-id> <version-id> <value>, --commit-sha <sha> <value>, or --image-digest <digest> <value>",
 		},
 		{
 			name:    "sboms tag-deployment name without commit-sha",
 			cmd:     sboms,
 			args:    []string{"tag-deployment", "42", "99", "prod", "--name", "api"},
-			wantErr: "--name needs --commit-sha",
+			wantErr: "--name needs --commit-sha or --image-digest",
 		},
 	}
 
@@ -333,6 +352,16 @@ func TestPicoCommands_FlagsToBody(t *testing.T) {
 			wantMethod: http.MethodPost,
 			wantPath:   "/pico/v2/sboms/id/by-identifier",
 			wantBody:   `{"commit_sha":"abc123"}`,
+		},
+		{
+			// Wrong code: sending the ref, which the API rejects, or rejecting an uppercase digest,
+			// which the API accepts.
+			name:       "sboms id-by-identifier image ref with uppercase digest",
+			cmd:        sboms,
+			args:       []string{"id-by-identifier", "--image-digest", "localhost:5000/acme/api:1.0@" + strings.ToUpper(testDigest)},
+			wantMethod: http.MethodPost,
+			wantPath:   "/pico/v2/sboms/id/by-identifier",
+			wantBody:   `{"image_digest":"` + testDigest + `"}`,
 		},
 		{
 			name:       "sboms tag",
@@ -566,8 +595,8 @@ func TestPicoCommands_TagDeploymentImageFailureLeavesSourceAlone(t *testing.T) {
 	assert.JSONEq(t, `{"tag_label":"region","tag_value":"eu-west"}`, got[1].Body)
 }
 
-// atCommitResponder answers the commit lookup with rows and passes every other request to next.
-func atCommitResponder(rows string, next picoResponder) picoResponder {
+// byIdentifierResponder answers the identifier lookup with rows and passes every other request to next.
+func byIdentifierResponder(rows string, next picoResponder) picoResponder {
 	return func(r *http.Request) (int, string) {
 		if r.Method == http.MethodPost && r.URL.Path == "/pico/v2/sboms/id/by-identifier" {
 			return http.StatusOK, rows
@@ -576,30 +605,57 @@ func atCommitResponder(rows string, next picoResponder) picoResponder {
 	}
 }
 
-// Wrong code this catches: tagging something other than the picked version, or leaving the name out
-// of the JSON or the chosen version out of stderr.
-func TestPicoCommands_TagDeploymentByCommitSha(t *testing.T) {
-	requests := fakePico(t, atCommitResponder(
-		`[{"sbom_id":42,"version_id":99,"name":"app-image","sbom_type":"image","is_hidden":false}]`,
-		tagDeploymentResponder(t, http.StatusCreated)))
+// testDigest is a well-formed image digest, lowercase as the CLI sends it.
+var testDigest = "sha256:" + strings.Repeat("ab", 32)
 
-	out, log, err := runSbomsJSON(t, "tag-deployment", "--commit-sha", "aaa", "prod")
-	require.NoError(t, err)
+// Wrong code this catches: tagging something other than the picked version, leaving the name out of
+// the JSON or the chosen version out of stderr, sending the wrong identifier, or saying "commit" for a
+// digest lookup.
+func TestPicoCommands_TagDeploymentByLookup(t *testing.T) {
+	tests := []struct {
+		name     string
+		args     []string
+		wantBody string
+		wantLog  string
+	}{
+		{
+			name:     "commit-sha",
+			args:     []string{"--commit-sha", "aaa"},
+			wantBody: `{"commit_sha":"aaa"}`,
+			wantLog:  "Commit aaa: tagging image SBOM 42 (app-image) version 99\n",
+		},
+		{
+			name:     "image-digest",
+			args:     []string{"--image-digest", testDigest},
+			wantBody: `{"image_digest":"` + testDigest + `"}`,
+			wantLog:  "Image digest " + testDigest + ": tagging image SBOM 42 (app-image) version 99\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			requests := fakePico(t, byIdentifierResponder(
+				`[{"sbom_id":42,"version_id":99,"name":"app-image","sbom_type":"image","is_hidden":false}]`,
+				tagDeploymentResponder(t, http.StatusCreated)))
 
-	assert.JSONEq(t, `{"label": "environment", "value": "prod",
-		"image": {"sbom_id": 42, "name": "app-image", "version_id": 99, "result": "created", "ended_version_ids": [98]},
-		"source": {"sbom_id": 14, "name": "app-source", "result": "not_tagged", "ended_version_ids": [],
-			"message": "no version at commit aaa; no version at or before 2026-10-01T12:20:00Z, so there is no version to tag"}}`, out)
-	assert.Contains(t, log, "Commit aaa: tagging image SBOM 42 (app-image) version 99\n")
-	got := requests()
-	require.NotEmpty(t, got)
-	assert.JSONEq(t, `{"commit_sha":"aaa"}`, got[0].Body)
+			out, log, err := runSbomsJSON(t, append([]string{"tag-deployment", "prod"}, tt.args...)...)
+			require.NoError(t, err)
+
+			assert.JSONEq(t, `{"label": "environment", "value": "prod",
+				"image": {"sbom_id": 42, "name": "app-image", "version_id": 99, "result": "created", "ended_version_ids": [98]},
+				"source": {"sbom_id": 14, "name": "app-source", "result": "not_tagged", "ended_version_ids": [],
+					"message": "no version at commit aaa; no version at or before 2026-10-01T12:20:00Z, so there is no version to tag"}}`, out)
+			assert.Contains(t, log, tt.wantLog)
+			got := requests()
+			require.NotEmpty(t, got)
+			assert.JSONEq(t, tt.wantBody, got[0].Body)
+		})
+	}
 }
 
 // Wrong code this catches: tagging one of several image SBOMs when --name is missing, or printing
 // no JSON when the pick fails.
 func TestPicoCommands_TagDeploymentByCommitShaPickFailureTagsNothing(t *testing.T) {
-	requests := fakePico(t, atCommitResponder(
+	requests := fakePico(t, byIdentifierResponder(
 		`[{"sbom_id":42,"version_id":99,"name":"ghcr.io/acme/api","sbom_type":"image","is_hidden":false},
 		  {"sbom_id":43,"version_id":100,"name":"ghcr.io/acme/web","sbom_type":"image","is_hidden":false}]`,
 		tagDeploymentResponder(t, http.StatusCreated)))
@@ -612,13 +668,25 @@ func TestPicoCommands_TagDeploymentByCommitShaPickFailureTagsNothing(t *testing.
 	assert.Len(t, requests(), 1, "only the commit lookup")
 }
 
-func TestPickImageAtCommit(t *testing.T) {
-	image := func(sbomID, versionID int, name string) pico.SbomVersionAtCommit {
-		return pico.SbomVersionAtCommit{SbomID: sbomID, VersionID: versionID, Name: name, SbomType: "image"}
+// Wrong code this catches: returning the bare API 404 for a digest, which doesn't say which digest
+// Pico records.
+func TestPicoCommands_IDByIdentifierDigestNotFoundExplains(t *testing.T) {
+	fakePico(t, func(*http.Request) (int, string) { return http.StatusNotFound, `{"error":"not found"}` })
+
+	err := runPicoCmd(t, sboms(), "id-by-identifier", "--image-digest", testDigest)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "no SBOM version has image digest "+testDigest)
+	assert.Contains(t, err.Error(), "not the image ID or a platform-specific digest")
+}
+
+func TestPickImage(t *testing.T) {
+	image := func(sbomID, versionID int, name string) pico.SbomVersionMatch {
+		return pico.SbomVersionMatch{SbomID: sbomID, VersionID: versionID, Name: name, SbomType: "image"}
 	}
 	tests := []struct {
 		name        string
-		rows        []pico.SbomVersionAtCommit
+		rows        []pico.SbomVersionMatch
+		ids         pico.SbomIdentifiers // default: commit aaa
 		flagName    string
 		wantVersion int
 		wantErr     []string
@@ -627,7 +695,7 @@ func TestPickImageAtCommit(t *testing.T) {
 			// Wrong code: taking the highest or last row, counting one SBOM's two versions as two
 			// SBOMs, or counting source or hidden SBOMs.
 			name: "newest version of the one visible image SBOM",
-			rows: []pico.SbomVersionAtCommit{
+			rows: []pico.SbomVersionMatch{
 				{SbomID: 14, VersionID: 500, Name: "app-source", SbomType: "source"},
 				image(42, 99, "app-image"),
 				image(42, 98, "app-image"),
@@ -637,14 +705,14 @@ func TestPickImageAtCommit(t *testing.T) {
 		},
 		{
 			name:     "full-name match wins over a match on the end of the name",
-			rows:     []pico.SbomVersionAtCommit{image(1, 10, "ghcr.io/acme/api"), image(2, 20, "api")},
+			rows:     []pico.SbomVersionMatch{image(1, 10, "ghcr.io/acme/api"), image(2, 20, "api")},
 			flagName: "API",
 			// Wrong code: trying the end-of-name match first, or together with the full name.
 			wantVersion: 20,
 		},
 		{
 			name: "end of the name matches only at a slash",
-			rows: []pico.SbomVersionAtCommit{
+			rows: []pico.SbomVersionMatch{
 				image(1, 10, "api-gateway"), image(2, 20, "ghcr.io/acme/my-api"), image(3, 30, "ghcr.io/Acme/API"),
 			},
 			flagName: "api",
@@ -653,19 +721,19 @@ func TestPickImageAtCommit(t *testing.T) {
 		},
 		{
 			name:     "end-of-name match on several SBOMs lists every image SBOM",
-			rows:     []pico.SbomVersionAtCommit{image(1, 10, "ghcr.io/acme/api"), image(2, 20, "ghcr.io/other/api"), image(3, 30, "web")},
+			rows:     []pico.SbomVersionMatch{image(1, 10, "ghcr.io/acme/api"), image(2, 20, "ghcr.io/other/api"), image(3, 30, "web")},
 			flagName: "api",
 			wantErr:  []string{"matches 2 image SBOMs", "ghcr.io/acme/api (SBOM 1)", "ghcr.io/other/api (SBOM 2)", "web (SBOM 3)"},
 		},
 		{
 			name:     "name is never ignored, even with one image SBOM",
-			rows:     []pico.SbomVersionAtCommit{image(1, 10, "api-gateway")},
+			rows:     []pico.SbomVersionMatch{image(1, 10, "api-gateway")},
 			flagName: "api",
 			wantErr:  []string{`--name "api" matches no image SBOM`, "api-gateway (SBOM 1)"},
 		},
 		{
 			name: "no visible image SBOM lists what is at the commit",
-			rows: []pico.SbomVersionAtCommit{
+			rows: []pico.SbomVersionMatch{
 				{SbomID: 1, VersionID: 10, Name: "app", SbomType: "unknown"},
 				{SbomID: 2, VersionID: 20, Name: "old", SbomType: "image", IsHidden: true},
 			},
@@ -675,10 +743,27 @@ func TestPickImageAtCommit(t *testing.T) {
 			name:    "nothing at the commit",
 			wantErr: []string{"no SBOM was uploaded with commit SHA aaa", "full SHA"},
 		},
+		{
+			// The same image pushed to two repositories. Wrong code: picking one, or naming a commit.
+			name:    "two image SBOMs with the digest",
+			rows:    []pico.SbomVersionMatch{image(1, 10, "ghcr.io/acme/api"), image(2, 20, "123.dkr.ecr.us-east-1.amazonaws.com/api")},
+			ids:     pico.SbomIdentifiers{ImageDigest: testDigest},
+			wantErr: []string{"2 image SBOMs with image digest " + testDigest + ", so nothing was tagged; pass --name"},
+		},
+		{
+			// Wrong code: the commit's message, which says nothing about which digest is recorded.
+			name:    "nothing with the digest",
+			ids:     pico.SbomIdentifiers{ImageDigest: testDigest},
+			wantErr: []string{"no SBOM version has image digest " + testDigest, "waybill v0.20.0", "not the image ID or a platform-specific digest"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := pickImageAtCommit(tt.rows, "aaa", tt.flagName)
+			ids := tt.ids
+			if ids == (pico.SbomIdentifiers{}) {
+				ids.CommitSha = "aaa"
+			}
+			got, err := pickImage(tt.rows, ids, tt.flagName)
 			if tt.wantErr != nil {
 				require.Error(t, err)
 				for _, want := range tt.wantErr {

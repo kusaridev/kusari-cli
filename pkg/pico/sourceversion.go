@@ -6,10 +6,8 @@ package pico
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"time"
 )
 
@@ -86,7 +84,7 @@ func (c *Client) FindSourceSbomVersion(ctx context.Context, opts FindSourceSbomV
 	}
 
 	image, err := c.imageVersion(ctx, opts.ImageSbomID, opts.ImageVersionID)
-	if isNotFound(err) {
+	if IsNotFound(err) {
 		_, _ = fmt.Fprintf(log, "Version %d of SBOM %d not found\n", opts.ImageVersionID, opts.ImageSbomID)
 		return nil, nil
 	}
@@ -125,7 +123,7 @@ func (c *Client) FindSourceSbomVersion(ctx context.Context, opts FindSourceSbomV
 
 	v, err := c.newestVersionAsOf(ctx, src.SbomID, asOf)
 	switch {
-	case isNotFound(err):
+	case IsNotFound(err):
 		src.Message = prefix + "the SBOM was not found, so there is no version to tag"
 	case err != nil:
 		return nil, err
@@ -155,7 +153,7 @@ func (c *Client) imageVersion(ctx context.Context, sbomID, versionID int) (*sbom
 // imageSourceSbom returns the source SBOM in the image SBOM's component, or nil if there is none.
 func (c *Client) imageSourceSbom(ctx context.Context, imageID int, log io.Writer) (*SourceSbomVersion, error) {
 	raw, err := c.GetSbom(ctx, imageID)
-	if isNotFound(err) {
+	if IsNotFound(err) {
 		_, _ = fmt.Fprintf(log, "SBOM %d not found\n", imageID)
 		return nil, nil
 	}
@@ -177,7 +175,7 @@ func (c *Client) imageSourceSbom(ctx context.Context, imageID int, log io.Writer
 	for page := 0; ; page++ {
 		// Visible SBOMs only, even if the API's default changes: a hidden source SBOM is out of use.
 		raw, err := c.ListComponentSboms(ctx, compID, ListComponentSbomsOptions{Page: page, Size: 1000, Visibility: "active"})
-		if isNotFound(err) {
+		if IsNotFound(err) {
 			_, _ = fmt.Fprintf(log, "Component %d not found\n", compID)
 			return nil, nil
 		}
@@ -211,7 +209,7 @@ func (c *Client) imageSourceSbom(ctx context.Context, imageID int, log io.Writer
 
 // versionAtCommit returns the SBOM's newest version at the commit, or 0 if it has none there.
 func (c *Client) versionAtCommit(ctx context.Context, sbomID int, commitSha string) (int, error) {
-	rows, err := c.FindSbomVersionsAtCommit(ctx, commitSha)
+	rows, err := c.FindSbomVersionsByIdentifier(ctx, SbomIdentifiers{CommitSha: commitSha})
 	if err != nil {
 		return 0, err
 	}
@@ -243,10 +241,4 @@ func (c *Client) newestVersionAsOf(ctx context.Context, sbomID int, asOf string)
 		return nil, nil
 	}
 	return &pg.Versions[0], nil
-}
-
-// isNotFound reports whether err is, or wraps, an API 404.
-func isNotFound(err error) bool {
-	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 }
