@@ -6,10 +6,8 @@ package cmd
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"regexp"
 	"strings"
@@ -373,8 +371,7 @@ hidden SBOMs. Rows are newest upload first.`,
 
 			ctx := context.Background()
 			result, err := client.FindSbomIDsByIdentifier(ctx, ids)
-			var apiErr *pico.APIError
-			if ids.ImageDigest != "" && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound {
+			if ids.ImageDigest != "" && pico.IsNotFound(err) {
 				return digestNoMatchError(ids.ImageDigest)
 			}
 			if err != nil {

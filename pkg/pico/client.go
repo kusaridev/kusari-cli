@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,6 +28,12 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	return fmt.Sprintf("API request failed with status %d: %s", e.StatusCode, e.Body)
+}
+
+// IsNotFound reports whether err is, or wraps, an API 404.
+func IsNotFound(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 }
 
 // Client handles HTTP requests to the Kusari Pico API.
@@ -416,7 +423,7 @@ type SbomVersionMatch struct {
 // newest upload first. The lookup is exact. A 404, meaning no version matched, returns no rows and no error.
 func (c *Client) FindSbomVersionsByIdentifier(ctx context.Context, ids SbomIdentifiers) ([]SbomVersionMatch, error) {
 	raw, err := c.FindSbomIDsByIdentifier(ctx, ids)
-	if isNotFound(err) {
+	if IsNotFound(err) {
 		return nil, nil
 	}
 	if err != nil {
