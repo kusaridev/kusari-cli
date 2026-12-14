@@ -133,7 +133,7 @@ jobs:
       # prior Syft image rows) so this updates the existing software instead of
       # forking a new `generic` one; root-version uses the release tag, matching
       # the version Syft derived from the image tag.
-      - uses: kusaridev/kusari-ingest@e02dfe501a361893a03f52e39a213eb18e232407 #v4.23.0
+      - uses: kusaridev/kusari-ingest@a5ee819416e64ce062367ca49d34662894eefc97 #v4.25.0
         name: Kusari image SBOM (generate + upload)
         if: startsWith(github.ref, 'refs/tags/')
         continue-on-error: true
